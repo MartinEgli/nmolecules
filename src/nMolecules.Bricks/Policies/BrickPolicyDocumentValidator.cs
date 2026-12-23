@@ -40,6 +40,11 @@ public static class BrickPolicyDocumentValidator
         public static readonly RuleId ConflictingRoleCombinationRuleId = RuleId.From("XMoleculesBricks0208");
 
         /// <summary>
+        /// Identifies invalid policy values that cannot be safely evaluated.
+        /// </summary>
+        public static readonly RuleId InvalidPolicyInputRuleId = RuleId.From("XMoleculesBricks0210");
+
+        /// <summary>
         /// Validates a composed Brick policy document and returns issues that should be shown to framework users.
         /// </summary>
         /// <param name="document">The policy document to validate before it is used by analyzers or tooling.</param>
@@ -69,10 +74,56 @@ public static class BrickPolicyDocumentValidator
             }
 
             var issues = new List<BrickPolicyDocumentIssue>();
+            ValidateInput(document.Policy, issues);
             ValidateRules(document.Policy, issues);
             ValidateRoleCombinations(document.Policy, issues);
             return issues.ToArray();
         }
+
+        internal static void ThrowIfInvalidInput(BrickPolicy policy, string parameterName)
+        {
+            var issues = new List<BrickPolicyDocumentIssue>();
+            ValidateInput(policy, issues);
+            if (issues.Count != 0)
+            {
+                throw new ArgumentException("Invalid policy: " + string.Join("; ",
+                    issues.Select(issue => $"{issue.RuleId}: {issue.Message}")), parameterName);
+            }
+        }
+
+        private static void ValidateInput(BrickPolicy policy, ICollection<BrickPolicyDocumentIssue> issues)
+        {
+            CheckEnum(policy.DefaultDecision, "DefaultDecision", issues);
+            CheckEnum(policy.Enforcement, "Enforcement", issues);
+            for (var index = 0; index < policy.Rules.Count; index++)
+            {
+                var rule = policy.Rules[index];
+                var prefix = $"Rules[{index}]";
+                if (rule.RuleId.IsEmpty)
+                {
+                    AddInvalid(prefix + ".RuleId must not be blank.", issues);
+                }
+                if (rule.SourceRole.IsEmpty || rule.TargetRole.IsEmpty)
+                {
+                    AddInvalid(prefix + " must specify nonblank SourceRole and TargetRole.", issues);
+                }
+                CheckEnum(rule.Decision, prefix + ".Decision", issues);
+                CheckEnum(rule.Scope, prefix + ".Scope", issues);
+                CheckEnum(rule.Severity, prefix + ".Severity", issues);
+            }
+        }
+
+        private static void CheckEnum<TEnum>(TEnum value, string field, ICollection<BrickPolicyDocumentIssue> issues)
+            where TEnum : struct
+        {
+            if (!Enum.IsDefined(typeof(TEnum), value))
+            {
+                AddInvalid($"{field} has an undefined {typeof(TEnum).Name} value: {value}.", issues);
+            }
+        }
+
+        private static void AddInvalid(string message, ICollection<BrickPolicyDocumentIssue> issues) =>
+            issues.Add(new BrickPolicyDocumentIssue(InvalidPolicyInputRuleId, BrickSeverity.Error, message));
 
         private static void ValidateRules(BrickPolicy policy, ICollection<BrickPolicyDocumentIssue> issues)
         {

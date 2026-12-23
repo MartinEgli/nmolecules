@@ -87,5 +87,23 @@ namespace NMolecules.Bricks
         /// Source system or discovery mechanism that produced the element.
         /// </summary>
         public BrickElementSource Source { get; }
+        /// <summary>
+        /// Identifies element ids that occur with inconsistent metadata. Separate instances with
+        /// the same id and identical metadata are valid references to the same element.
+        /// </summary>
+        /// <remarks>The returned ids are ordered ordinally, independent of input order.
+        /// Metadata includes kind, names, origin and source. This does not merge evidence.</remarks>
+        public static IReadOnlyList<BrickElementId> FindConflictingIdentities(IEnumerable<BrickElement> elements) =>
+            (elements ?? Enumerable.Empty<BrickElement>()).GroupBy(element => element.Id)
+                .Where(group => group.Skip(1).Any(element => !HasSameMetadata(group.First(), element)))
+                .Select(group => group.Key).OrderBy(id => id.Value, StringComparer.Ordinal).ToArray();
+
+        private static bool HasSameMetadata(BrickElement first, BrickElement second) =>
+            first.Kind == second.Kind &&
+            string.Equals(first.DisplayName, second.DisplayName, StringComparison.Ordinal) &&
+            string.Equals(first.AssemblyName, second.AssemblyName, StringComparison.Ordinal) &&
+            string.Equals(first.NamespaceName, second.NamespaceName, StringComparison.Ordinal) &&
+            string.Equals(first.FullName, second.FullName, StringComparison.Ordinal) &&
+            first.Origin == second.Origin && first.Source == second.Source;
     }
 }

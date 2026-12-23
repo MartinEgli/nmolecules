@@ -16,6 +16,7 @@ public sealed class BrickDependencyGraphDocument
 
         /// <summary>
         /// Initializes a new instance for Bricks developer tooling and automation workflows.
+        /// Each node id must occur once; repeated edge endpoint references must agree in metadata.
         /// </summary>
         public BrickDependencyGraphDocument(DateTimeOffset generatedAt, IEnumerable<BrickDependencyGraphNode> nodes, IEnumerable<BrickDependencyGraphEdge> edges)
             : this(generatedAt, nodes, edges, CurrentSchema)
@@ -24,6 +25,7 @@ public sealed class BrickDependencyGraphDocument
 
         /// <summary>
         /// Initializes a new instance for Bricks developer tooling and automation workflows.
+        /// Each node id must occur once; repeated edge endpoint references must agree in metadata.
         /// </summary>
         public BrickDependencyGraphDocument(DateTimeOffset generatedAt, IEnumerable<BrickDependencyGraphNode> nodes, IEnumerable<BrickDependencyGraphEdge> edges, string schema)
         {
@@ -36,6 +38,21 @@ public sealed class BrickDependencyGraphDocument
                 .ThenBy(edge => edge.Target.Id.Value, StringComparer.Ordinal)
                 .ThenBy(edge => edge.KindId.Value, StringComparer.Ordinal)
                 .ToArray();
+            var duplicateIds = Nodes.GroupBy(node => node.Element.Id)
+                .Where(group => group.Count() > 1).Select(group => group.Key.Value)
+                .OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            if (duplicateIds.Length > 0)
+            {
+                throw new ArgumentException($"Duplicate graph node ids: {string.Join(", ", duplicateIds)}. Supply one node per id.", nameof(nodes));
+            }
+
+            var conflictingIds = BrickElement.FindConflictingIdentities(Nodes.Select(node => node.Element)
+                .Concat(Edges.SelectMany(edge => new[] { edge.Source, edge.Target })));
+            if (conflictingIds.Count > 0)
+            {
+                throw new ArgumentException($"Conflicting graph element identities: {string.Join(", ", conflictingIds)}.", nameof(edges));
+            }
+
             Schema = schema ?? string.Empty;
         }
 

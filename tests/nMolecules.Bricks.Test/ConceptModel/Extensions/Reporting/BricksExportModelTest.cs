@@ -34,6 +34,78 @@ namespace NMolecules.Bricks.Test
             Assert.False(roleMap.Entries[1].HasConflicts);
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void RoleMapRejectsDuplicateResolvedRows(bool reverse)
+        {
+            var a = Element("type:A", "A");
+            var domain = Assignment("Domain");
+            var infrastructure = Assignment("Infrastructure");
+            var rows = new[]
+            {
+                new BrickResolvedRoles(a, new[] { domain }, new[] { domain }, null, null),
+                new BrickResolvedRoles(a, new[] { infrastructure }, new[] { infrastructure }, null, null)
+            };
+            if (reverse) Array.Reverse(rows);
+            var error = Assert.Throws<ArgumentException>(() => BrickRoleMapDocument.FromResolvedRoles(DateTimeOffset.UnixEpoch, rows));
+            Assert.Contains("type:A", error.Message);
+        }
+
+        [Fact]
+        public void RoleMapRejectsRepeatedIdenticalEntry()
+        {
+            var row = new BrickRoleMapEntry(Element("type:A", "A"), null, false, 0, 0);
+            Assert.Contains("type:A", Assert.Throws<ArgumentException>(() =>
+                new BrickRoleMapDocument(DateTimeOffset.UnixEpoch, new[] { row, row })).Message);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void DependencyGraphRejectsConflictingEndpointMetadata(bool reverse)
+        {
+            var a = Element("type:A", "A");
+            var altered = Element("type:A", "Different");
+            var b = Element("type:B", "B");
+            var deps = new[] { Dependency(a, b, "uses"), Dependency(altered, b, "calls") };
+            if (reverse) Array.Reverse(deps);
+            Assert.Contains("type:A", Assert.Throws<ArgumentException>(() =>
+                BrickDependencyGraphDocument.FromDependencies(DateTimeOffset.UnixEpoch, deps)).Message);
+        }
+
+        [Fact]
+        public void DependencyGraphRejectsDuplicateNodeRows()
+        {
+            var a = new BrickDependencyGraphNode(Element("type:A", "A"));
+            Assert.Contains("type:A", Assert.Throws<ArgumentException>(() =>
+                new BrickDependencyGraphDocument(DateTimeOffset.UnixEpoch, new[] { a, a }, null)).Message);
+        }
+
+        [Fact]
+        public void DependencyGraphRejectsEdgeConflictingWithNodeIdentity()
+        {
+            var a = Element("type:A", "A");
+            var b = Element("type:B", "B");
+            var graph = BrickDependencyGraphDocument.FromDependencies(DateTimeOffset.UnixEpoch,
+                new[] { Dependency(Element("type:A", "Different"), b, "uses") });
+            Assert.Contains("type:A", Assert.Throws<ArgumentException>(() =>
+                new BrickDependencyGraphDocument(DateTimeOffset.UnixEpoch,
+                    new[] { new BrickDependencyGraphNode(a), new BrickDependencyGraphNode(b) }, graph.Edges)).Message);
+        }
+
+        [Fact]
+        public void DependencyGraphAllowsRepeatedEquivalentEndpointObjects()
+        {
+            var a = Element("type:A", "A");
+            var b = Element("type:B", "B");
+            var deps = new[] { Dependency(a, b, "uses"), Dependency(Element("type:A", "A"), b, "calls") };
+            var graph = BrickDependencyGraphDocument.FromDependencies(DateTimeOffset.UnixEpoch, deps);
+            Assert.Equal(2, graph.Nodes.Count);
+            Assert.Equal(2, graph.Edges.Count);
+            Assert.Equal(new[] { "type:A", "type:B" }, graph.Nodes.Select(node => node.Element.Id.Value));
+        }
+
         [Fact]
         public void BrickRoleMapDocumentNormalizesNullInputs()
         {

@@ -147,19 +147,19 @@ namespace NMolecules.Bricks.Test
         }
 
         [Fact]
-        public void EvaluatePermission_WithEmptyTopPriorityDeny_DoesNotReplaceItWithLaterDeny()
+        public void EvaluatePermission_WithEmptyTopPriorityDeny_RejectsInvalidPolicy()
         {
             var source = Element("type:OrderService", "OrderService");
             var target = Element("type:SqlGateway", "SqlGateway");
             var emptyDeny = Rule(null, "Deny without id", "Domain", "Infrastructure", BrickDecision.Deny, priority: 10);
             var laterDeny = Rule("BRK-DENY", "Later deny", "Domain", "Infrastructure", BrickDecision.Deny, priority: 10);
 
-            var violations = BrickRuleEvaluator.Evaluate(
+            var error = Assert.Throws<ArgumentException>(() => BrickRuleEvaluator.Evaluate(
                 Policy(BrickPermissionDefault.Allow, BrickEnforcementMode.Analyze, emptyDeny, laterDeny),
                 new[] { Dependency(source, target) },
-                new[] { Resolved(source, "Domain"), Resolved(target, "Infrastructure") });
+                new[] { Resolved(source, "Domain"), Resolved(target, "Infrastructure") }));
 
-            Assert.Empty(violations);
+            Assert.Contains("RuleId must not be blank", error.Message);
         }
 
         [Fact]
@@ -285,22 +285,76 @@ namespace NMolecules.Bricks.Test
             Assert.Empty(BrickRuleEvaluator.Evaluate(policy, null, null));
         }
 
-        [Fact]
-        public void Evaluate_WithDuplicateResolvedRoleSets_KeepsDeterministicFirstEntry()
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void Evaluate_WithConflictingDuplicateRoleSets_RejectsBothOrders(bool reverse)
         {
             var source = Element("type:OrderService", "OrderService");
             var target = Element("type:Contracts", "Contracts");
-            var policy = Policy(
-                BrickPermissionDefault.Deny,
-                BrickEnforcementMode.Analyze,
-                Rule("BRK-ALLOW", "Domain may use contracts", "Domain", "Contracts", BrickDecision.Allow));
+            var policy = Policy(BrickPermissionDefault.Allow, BrickEnforcementMode.Analyze,
+                Rule("BRK-DENY", "Domain may not use contracts", "Domain", "Contracts", BrickDecision.Deny));
 
-            var violations = BrickRuleEvaluator.Evaluate(
-                policy,
-                new[] { Dependency(source, target) },
-                new[] { Resolved(source, "Domain"), Resolved(source, "Other"), Resolved(target, "Contracts") });
+            var roles = new[] { Resolved(source, "Domain"), Resolved(source, "Other"), Resolved(target, "Contracts") };
+            if (reverse) Array.Reverse(roles);
+            var error = Assert.Throws<ArgumentException>(() => BrickRuleEvaluator.Evaluate(
+                policy, new[] { Dependency(source, target) }, roles));
+            Assert.Equal("resolvedRoles", error.ParamName);
+            Assert.Contains("type:OrderService", error.Message);
+        }
 
-            Assert.Empty(violations);
+        [Fact]
+        public void Evaluate_WithIdenticalDuplicateRoleSets_RejectsInsteadOfDuplicatingRequirements()
+        {
+            var source = Element("type:OrderService", "OrderService");
+            var roles = Resolved(source, "Domain");
+            var policy = Policy(BrickPermissionDefault.Allow, BrickEnforcementMode.Analyze,
+                Rule("BRK-REQ", "Domain must use contracts", "Domain", "Contracts", BrickDecision.Require));
+
+            var error = Assert.Throws<ArgumentException>(() => BrickRuleEvaluator.Evaluate(
+                policy, null, new[] { roles, roles }));
+            Assert.Equal("resolvedRoles", error.ParamName);
+            Assert.Contains("type:OrderService", error.Message);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void EvaluateRejectsConflictingDependencyEndpointIdentity(bool reverse)
+        {
+            var original = Element("type:A", "A");
+            var conflict = Element("type:A", "Different A");
+            var target = Element("type:B", "B");
+            var deps = new[] { Dependency(original, target), Dependency(conflict, target) };
+            if (reverse) Array.Reverse(deps);
+            var policy = Policy(BrickPermissionDefault.Allow, BrickEnforcementMode.Analyze);
+            var error = Assert.Throws<ArgumentException>(() => BrickRuleEvaluator.Evaluate(policy, deps, null));
+            Assert.Equal("dependencies", error.ParamName);
+            Assert.Contains("type:A", error.Message);
+        }
+
+        [Fact]
+        public void EvaluateRejectsEndpointIdentityConflictingWithRoleRow()
+        {
+            var original = Element("type:A", "A");
+            var endpoint = Element("type:A", "Different A");
+            var target = Element("type:B", "B");
+            var policy = Policy(BrickPermissionDefault.Allow, BrickEnforcementMode.Analyze);
+            var error = Assert.Throws<ArgumentException>(() => BrickRuleEvaluator.Evaluate(policy,
+                new[] { Dependency(endpoint, target) }, new[] { Resolved(original, "Domain") }));
+            Assert.Equal("dependencies", error.ParamName);
+            Assert.Contains("type:A", error.Message);
+        }
+
+        [Fact]
+        public void EvaluateAllowsRepeatedEquivalentEndpointObjects()
+        {
+            var first = Element("type:A", "A");
+            var equivalent = Element("type:A", "A");
+            var target = Element("type:B", "B");
+            var policy = Policy(BrickPermissionDefault.Allow, BrickEnforcementMode.Analyze);
+            Assert.Empty(BrickRuleEvaluator.Evaluate(policy,
+                new[] { Dependency(first, target), Dependency(equivalent, target) }, new[] { Resolved(first, "Domain") }));
         }
 
         [Fact]
