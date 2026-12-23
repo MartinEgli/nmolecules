@@ -32,6 +32,20 @@ The core project is organised by Bricks concepts instead of generic buckets:
 All public types still use the `NMolecules.Bricks` namespace so moving files
 between folders does not change the framework API.
 
+## Policy input validation
+
+Policy JSON must use the current document schema, contain the required objects
+and use defined enum values. Missing rule IDs, missing endpoint roles and
+undefined default, enforcement, decision, scope or severity values are invalid.
+`BrickPolicyDocumentValidator.Validate` reports these input errors using
+`XMoleculesBricks0210` (unsupported schema uses `XMoleculesBricks0201`).
+`BrickPolicyJsonSerializer.Deserialize` rejects malformed syntax/types with
+`JsonException` and invalid policy structure or semantic values with
+`ArgumentException`. `BrickRuleEvaluator.Evaluate` independently rejects invalid
+typed inputs with `ArgumentException` instead of returning a misleading empty
+violation list, including when enforcement is disabled. Existing valid policy
+warnings and Allow/Deny/Require priority behavior are unchanged.
+
 ## Examples
 
 The most complete executable examples live in the companion sample repository:

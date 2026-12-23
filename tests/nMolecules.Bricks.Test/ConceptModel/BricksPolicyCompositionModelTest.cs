@@ -28,6 +28,48 @@ namespace NMolecules.Bricks.Test
             Assert.All(result.Steps, step => Assert.True(step.Applied));
         }
 
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ComposeRejectsConflictingCatalogIdentityInEitherOrder(bool reverse)
+        {
+            var deny = Policy("Common", Rule("BRK-001", BrickDecision.Deny));
+            var allow = Policy("Common", Rule("BRK-001", BrickDecision.Allow));
+            var root = Policy("Root", new[] { new BrickPolicyImport(BrickPolicyId.From("Common"), BrickPolicyImportMode.Import) });
+            var catalog = new[] { deny, allow };
+            if (reverse) Array.Reverse(catalog);
+
+            var error = Assert.Throws<ArgumentException>(() => BrickPolicyComposer.Compose(root, catalog));
+            Assert.Equal("catalog", error.ParamName);
+            Assert.Contains("Common", error.Message);
+        }
+
+        [Theory]
+        [InlineData(false)]
+        [InlineData(true)]
+        public void ComposeRejectsDuplicatePolicyIdentityWithConflictingAliasRoles(bool reverse)
+        {
+            BrickPolicy AliasPolicy(string role) => new BrickPolicy(BrickPolicyId.From("Common"), "Common", null, null,
+                null, null, new[] { new BrickAlias("Adapter", null, RoleId.From(role), default, BrickAssignmentBehavior.Apply) },
+                BrickPermissionDefault.Allow, BrickEnforcementMode.Analyze);
+            var root = Policy("Root", new[] { new BrickPolicyImport(BrickPolicyId.From("Common"), BrickPolicyImportMode.Import) });
+            var catalog = new[] { AliasPolicy("Domain"), AliasPolicy("Infrastructure") };
+            if (reverse) Array.Reverse(catalog);
+
+            var error = Assert.Throws<ArgumentException>(() => BrickPolicyComposer.Compose(root, catalog));
+            Assert.Equal("catalog", error.ParamName);
+            Assert.Contains("Common", error.Message);
+        }
+
+        [Fact]
+        public void ComposeRejectsIdenticalDuplicateCatalogEntries()
+        {
+            var imported = Policy("Common");
+            var root = Policy("Root", new[] { new BrickPolicyImport(BrickPolicyId.From("Common"), BrickPolicyImportMode.Import) });
+            Assert.Contains("Common", Assert.Throws<ArgumentException>(() =>
+                BrickPolicyComposer.Compose(root, new[] { imported, imported })).Message);
+        }
+
         [Fact]
         public void ComposeRecursesImportsInDeclaredOrder()
         {

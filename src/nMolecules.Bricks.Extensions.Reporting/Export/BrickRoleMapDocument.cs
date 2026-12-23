@@ -16,6 +16,7 @@ public sealed class BrickRoleMapDocument
 
         /// <summary>
         /// Initializes a new instance for Bricks developer tooling and automation workflows.
+        /// Each element id must occur once, even for equivalent role rows.
         /// </summary>
         public BrickRoleMapDocument(DateTimeOffset generatedAt, IEnumerable<BrickRoleMapEntry> entries)
             : this(generatedAt, entries, CurrentSchema)
@@ -24,6 +25,7 @@ public sealed class BrickRoleMapDocument
 
         /// <summary>
         /// Initializes a new instance for Bricks developer tooling and automation workflows.
+        /// Each element id must occur once, even for equivalent role rows.
         /// </summary>
         public BrickRoleMapDocument(DateTimeOffset generatedAt, IEnumerable<BrickRoleMapEntry> entries, string schema)
         {
@@ -31,6 +33,14 @@ public sealed class BrickRoleMapDocument
             Entries = (entries ?? Enumerable.Empty<BrickRoleMapEntry>())
                 .OrderBy(entry => entry.Element.Id.Value, StringComparer.Ordinal)
                 .ToArray();
+            var duplicateIds = Entries.GroupBy(entry => entry.Element.Id)
+                .Where(group => group.Count() > 1).Select(group => group.Key.Value)
+                .OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            if (duplicateIds.Length > 0)
+            {
+                throw new ArgumentException($"Duplicate role map element ids: {string.Join(", ", duplicateIds)}. Supply one role row per id.", nameof(entries));
+            }
+
             Schema = schema ?? string.Empty;
         }
 

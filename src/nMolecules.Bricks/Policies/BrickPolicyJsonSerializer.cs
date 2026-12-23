@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
 using System.Text.Json;
 
 namespace NMolecules.Bricks
@@ -28,24 +29,66 @@ namespace NMolecules.Bricks
                 throw new ArgumentNullException(nameof(json));
             }
 
+            // Reject ambiguity before the case-insensitive DTO binder can overwrite a value.
+            try
+            {
+                using (var parsed = JsonDocument.Parse(json))
+                {
+                    RejectDuplicateProperties(parsed.RootElement);
+                }
+            }
+            catch (JsonException exception)
+            {
+                // Keep the public serializer exception contract for malformed JSON.
+                throw new JsonException(exception.Message, exception.Path, exception.LineNumber, exception.BytePositionInLine, exception);
+            }
             var dto = JsonSerializer.Deserialize<PolicyDocumentDto>(json, Options);
             if (dto == null)
             {
                 throw new ArgumentException("Policy JSON must contain an object.", nameof(json));
             }
 
-            return new BrickPolicyDocument(ToPolicy(dto.Policy), dto.Schema);
+            var document = new BrickPolicyDocument(ToPolicy(Require(dto.Policy, "policy")), dto.Schema);
+            if (!document.IsCurrentSchema)
+            {
+                throw new ArgumentException($"Invalid policy: {BrickPolicyDocumentValidator.UnsupportedSchemaRuleId}: Policy schema '{document.Schema}' is not supported.", nameof(json));
+            }
+            BrickPolicyDocumentValidator.ThrowIfInvalidInput(document.Policy, nameof(json));
+            return document;
+        }
+
+        private static void RejectDuplicateProperties(JsonElement element)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
+            {
+                var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var property in element.EnumerateObject())
+                {
+                    if (!names.Add(property.Name))
+                    {
+                        throw new ArgumentException($"Invalid policy: {BrickPolicyDocumentValidator.InvalidPolicyInputRuleId}: Duplicate JSON property names are not permitted (case-insensitive).", "json");
+                    }
+                    RejectDuplicateProperties(property.Value);
+                }
+            }
+            else if (element.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in element.EnumerateArray())
+                {
+                    RejectDuplicateProperties(item);
+                }
+            }
         }
 
         private static BrickPolicy ToPolicy(PolicyDto dto) =>
             new BrickPolicy(
                 BrickPolicyId.From(dto.Id),
                 dto.Name,
-                (dto.Imports ?? new ImportDto[0]).Select(ToImport),
-                (dto.Rules ?? new RuleDto[0]).Select(ToRule),
-                (dto.CombinationRules ?? new CombinationRuleDto[0]).Select(ToCombinationRule),
-                (dto.ExternalAssignments ?? new AssignmentDto[0]).Select(ToAssignment),
-                (dto.Aliases ?? new AliasDto[0]).Select(ToAlias),
+                (dto.Imports ?? new ImportDto[0]).Select(value => ToImport(Require(value, "policy.imports"))),
+                (dto.Rules ?? new RuleDto[0]).Select(value => ToRule(Require(value, "policy.rules"))),
+                (dto.CombinationRules ?? new CombinationRuleDto[0]).Select(value => ToCombinationRule(Require(value, "policy.combinationRules"))),
+                (dto.ExternalAssignments ?? new AssignmentDto[0]).Select(value => ToAssignment(Require(value, "policy.externalAssignments"))),
+                (dto.Aliases ?? new AliasDto[0]).Select(value => ToAlias(Require(value, "policy.aliases"))),
                 Parse<BrickPermissionDefault>(dto.DefaultDecision),
                 Parse<BrickEnforcementMode>(dto.Enforcement));
 
@@ -74,20 +117,20 @@ namespace NMolecules.Bricks
 
         private static BrickRoleAssignment ToAssignment(AssignmentDto dto) =>
             new BrickRoleAssignment(
-                ToSelector(dto.Selector),
+                ToSelector(Require(dto.Selector, "selector")),
                 RoleId.From(dto.RoleId),
                 Parse<BrickAssignmentMode>(dto.Mode),
                 Parse<BrickAssignmentSource>(dto.Source),
-                ToPrecedence(dto.Precedence),
+                ToPrecedence(Require(dto.Precedence, "precedence")),
                 Parse<BrickAssignmentBehavior>(dto.Behavior),
                 dto.Reason);
 
         private static BrickAlias ToAlias(AliasDto dto) =>
             new BrickAlias(
                 dto.Name,
-                ToSelector(dto.Selector),
+                ToSelector(Require(dto.Selector, "selector")),
                 RoleId.From(dto.CanonicalRoleId),
-                ToPrecedence(dto.Precedence),
+                ToPrecedence(Require(dto.Precedence, "precedence")),
                 Parse<BrickAssignmentBehavior>(dto.Behavior),
                 dto.Reason);
 
@@ -99,9 +142,18 @@ namespace NMolecules.Bricks
                 Parse<BrickAssignmentSpecificity>(dto.Specificity),
                 Parse<BrickAssignmentAuthority>(dto.Authority));
 
-        private static TEnum Parse<TEnum>(string value)
-            where TEnum : struct =>
-            (TEnum)Enum.Parse(typeof(TEnum), value, false);
+        private static T Require<T>(T value, string field) where T : class =>
+            value ?? throw new ArgumentException($"Invalid policy: {BrickPolicyDocumentValidator.InvalidPolicyInputRuleId}: {field} must contain an object.", "json");
+
+        private static TEnum Parse<TEnum>(string value) where TEnum : struct
+        {
+            if (string.IsNullOrWhiteSpace(value) || value.IndexOf(',') >= 0 ||
+                !Enum.TryParse(value, false, out TEnum parsed) || !Enum.IsDefined(typeof(TEnum), parsed))
+            {
+                throw new ArgumentException($"Invalid policy: {BrickPolicyDocumentValidator.InvalidPolicyInputRuleId}: expected a defined {typeof(TEnum).Name} value.", "json");
+            }
+            return parsed;
+        }
 
         private sealed class PolicyDocumentDto
         {

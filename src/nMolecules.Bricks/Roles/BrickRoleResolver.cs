@@ -52,40 +52,95 @@ namespace NMolecules.Bricks
                 }
             }
 
-            for (var leftIndex = 0; leftIndex < candidates.Length; leftIndex++)
+            // Resolve distinct role identities, not individual evidence records. An accepted
+            // role retains all of its surviving provenance, but only its strongest assignment
+            // participates in exclusivity. Duplicate role evidence must never conflict with itself.
+            var exclusiveRules = rules.Where(rule => rule.Kind == BrickCombinationKind.Exclusive).ToArray();
+            var roleCandidates = candidates
+                .Where(candidate => candidate.Behavior != BrickAssignmentBehavior.Suppress && !suppressed.Contains(candidate))
+                .GroupBy(candidate => candidate.RoleId)
+                .Select(group => new RoleCandidates(group))
+                .ToArray();
+
+            var effective = new List<RoleCandidates>();
+            var unresolved = new List<RoleCandidates>();
+
+            // At a given precedence, decide all surviving pairs before admitting any role.
+            // A defeated role never suppresses another role. An unresolved higher-precedence
+            // tie prevents an adjacent lower role from becoming an accidental fallback.
+            foreach (var tier in roleCandidates.GroupBy(role => role.Strongest.Precedence).OrderByDescending(group => group.Key))
             {
-                for (var rightIndex = leftIndex + 1; rightIndex < candidates.Length; rightIndex++)
+                // Ordinal order is used only to make conflict diagnostics stable, never to
+                // decide a winner between equal-precedence roles.
+                var eligible = new List<RoleCandidates>();
+                foreach (var role in tier.OrderByDescending(candidate => candidate.RoleId.Value, StringComparer.Ordinal))
                 {
-                    var left = candidates[leftIndex];
-                    var right = candidates[rightIndex];
-                    if (left.Behavior == BrickAssignmentBehavior.Suppress ||
-                        right.Behavior == BrickAssignmentBehavior.Suppress ||
-                        suppressed.Contains(left) ||
-                        suppressed.Contains(right))
+                    if (effective.Any(winner => HasExclusiveRule(exclusiveRules, winner, role)))
                     {
+                        foreach (var assignment in role.Assignments)
+                        {
+                            suppressed.Add(assignment);
+                        }
                         continue;
                     }
 
-                    var rule = rules.FirstOrDefault(candidate => candidate.Kind == BrickCombinationKind.Exclusive && candidate.Matches(left.RoleId, right.RoleId));
-                    if (rule is null)
+                    var blockers = unresolved.Where(other => HasExclusiveRule(exclusiveRules, other, role)).ToArray();
+                    if (blockers.Length > 0)
                     {
+                        foreach (var assignment in role.Assignments)
+                        {
+                            conflicted.Add(assignment);
+                        }
+
+                        // A blocked role is unresolved, not ordinarily suppressed. Record its
+                        // dependency on the higher tie in the existing role-conflict diagnostics.
+                        // Blocked roles do not themselves become blockers of still weaker roles.
+                        foreach (var blocker in blockers)
+                        {
+                            var reason = MatchingReasons(exclusiveRules, blocker, role,
+                                "Exclusive role combination.");
+                            conflicts.Add(new BrickRoleConflict(blocker.Strongest, role.Strongest,
+                                $"Blocked by unresolved higher-precedence exclusive role '{blocker.RoleId}'. {reason}"));
+                        }
                         continue;
                     }
 
-                    var comparison = left.Precedence.CompareTo(right.Precedence);
-                    if (comparison < 0)
+                    eligible.Add(role);
+                }
+
+                var tiedRoles = new HashSet<RoleCandidates>();
+                for (var leftIndex = 0; leftIndex < eligible.Count; leftIndex++)
+                {
+                    for (var rightIndex = leftIndex + 1; rightIndex < eligible.Count; rightIndex++)
                     {
-                        suppressed.Add(left);
+                        var left = eligible[leftIndex];
+                        var right = eligible[rightIndex];
+                        var reason = MatchingReasons(exclusiveRules, left, right,
+                            "Exclusive role assignments have equal precedence.");
+                        if (reason is null)
+                        {
+                            continue;
+                        }
+
+                        tiedRoles.Add(left);
+                        tiedRoles.Add(right);
+                        conflicts.Add(new BrickRoleConflict(left.Strongest, right.Strongest, reason));
                     }
-                    else if (comparison > 0)
+                }
+
+                foreach (var role in eligible)
+                {
+                    if (tiedRoles.Contains(role))
                     {
-                        suppressed.Add(right);
+                        foreach (var assignment in role.Assignments)
+                        {
+                            conflicted.Add(assignment);
+                        }
+                        unresolved.Add(role);
                     }
                     else
                     {
-                        conflicted.Add(left);
-                        conflicted.Add(right);
-                        conflicts.Add(new BrickRoleConflict(left, right, FormatConflictReason(rule)));
+                        effective.Add(role);
                     }
                 }
             }
@@ -116,9 +171,15 @@ namespace NMolecules.Bricks
 
             var rules = (combinationRules ?? Enumerable.Empty<BrickRoleCombinationRule>())
                 .Where(rule => rule.Kind == BrickCombinationKind.Incompatible)
+                .OrderBy(rule => rule.Name, StringComparer.Ordinal)
+                .ThenBy(rule => rule.Reason, StringComparer.Ordinal)
+                .ThenBy(rule => rule.LeftRoles.Pattern, StringComparer.Ordinal)
+                .ThenBy(rule => rule.RightRoles.Pattern, StringComparer.Ordinal)
                 .ToArray();
 
-            var roles = resolvedRoles.EffectiveRoles.ToArray();
+            // Incompatibility is symmetric. Canonicalise only the diagnostic projection;
+            // the effective assignments and their provenance keep their existing ordering.
+            var roles = resolvedRoles.EffectiveRoles.OrderBy(role => role.Value, StringComparer.Ordinal).ToArray();
             for (var leftIndex = 0; leftIndex < roles.Length; leftIndex++)
             {
                 for (var rightIndex = leftIndex + 1; rightIndex < roles.Length; rightIndex++)
@@ -165,10 +226,44 @@ namespace NMolecules.Bricks
             }
         }
 
-        private static string FormatConflictReason(BrickRoleCombinationRule rule)
+        private static bool HasExclusiveRule(BrickRoleCombinationRule[] rules, RoleCandidates left, RoleCandidates right) =>
+            rules.Any(rule => rule.Matches(left.RoleId, right.RoleId));
+
+        private static string MatchingReasons(BrickRoleCombinationRule[] rules, RoleCandidates left, RoleCandidates right, string fallback)
         {
-            var reason = string.IsNullOrWhiteSpace(rule.Reason) ? "Exclusive role assignments have equal precedence." : rule.Reason;
-            return string.IsNullOrWhiteSpace(rule.Name) ? reason : $"{rule.Name}: {reason}";
+            var reasons = rules.Where(rule => rule.Matches(left.RoleId, right.RoleId))
+                .Select(rule =>
+                {
+                    var reason = string.IsNullOrWhiteSpace(rule.Reason) ? fallback : rule.Reason;
+                    return string.IsNullOrWhiteSpace(rule.Name) ? reason : $"{rule.Name}: {reason}";
+                })
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(reason => reason, StringComparer.Ordinal)
+                .ToArray();
+
+            return reasons.Length == 0 ? null : string.Join("; ", reasons);
+        }
+
+        private sealed class RoleCandidates
+        {
+            public RoleCandidates(IEnumerable<BrickRoleAssignment> assignments)
+            {
+                Assignments = assignments.ToArray();
+                // Stable representative for diagnostics, not a tie-break between roles.
+                Strongest = Assignments
+                    .OrderByDescending(assignment => assignment.Precedence)
+                    .ThenBy(assignment => assignment.Mode)
+                    .ThenBy(assignment => assignment.Source)
+                    .ThenBy(assignment => assignment.Selector.Kind)
+                    .ThenBy(assignment => assignment.Selector.Pattern, StringComparer.Ordinal)
+                    .ThenBy(assignment => assignment.Selector.AssemblyName, StringComparer.Ordinal)
+                    .ThenBy(assignment => assignment.Reason, StringComparer.Ordinal)
+                    .First();
+            }
+
+            public BrickRoleAssignment[] Assignments { get; }
+            public BrickRoleAssignment Strongest { get; }
+            public RoleId RoleId => Strongest.RoleId;
         }
 
         private static string FormatCombinationViolation(BrickRoleCombinationRule rule, RoleId left, RoleId right)

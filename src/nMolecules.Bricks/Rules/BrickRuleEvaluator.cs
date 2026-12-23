@@ -24,6 +24,7 @@ namespace NMolecules.Bricks
         /// <param name="resolvedRoles">Resolved roles for the dependency source and target elements. A <c>null</c> value is treated as an empty collection.</param>
         /// <returns>Deterministic violations produced by denied dependencies, closed-policy defaults, or unsatisfied required dependencies.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="policy"/> is <c>null</c>.</exception>
+        /// <exception cref="ArgumentException">Thrown when policy inputs are invalid; no compliance result is produced. Also thrown when active evaluation receives more than one resolved role row for the same element id, even if their roles agree, or dependency endpoints sharing an id have inconsistent metadata. Resolve each element once.</exception>
         public static IReadOnlyList<BrickViolation> Evaluate(
             BrickPolicy policy,
             IEnumerable<BrickDependency> dependencies,
@@ -33,6 +34,8 @@ namespace NMolecules.Bricks
             {
                 throw new ArgumentNullException(nameof(policy));
             }
+
+            BrickPolicyDocumentValidator.ThrowIfInvalidInput(policy, nameof(policy));
 
             if (policy.Enforcement == BrickEnforcementMode.Disabled)
             {
@@ -44,6 +47,13 @@ namespace NMolecules.Bricks
             var rules = policy.Rules;
             var permissionRules = BuildPermissionRuleIndex(rules, out var requirements);
             var rolesByElement = BuildRoleMap(roleSets);
+            var conflictingIds = BrickElement.FindConflictingIdentities(roleSets.Select(row => row.Element)
+                .Concat(dependencyList.SelectMany(dependency => new[] { dependency.Source, dependency.Target })));
+            if (conflictingIds.Count > 0)
+            {
+                throw new ArgumentException($"Conflicting dependency element identities: {string.Join(", ", conflictingIds)}.", nameof(dependencies));
+            }
+
             var violations = new List<BrickViolation>();
             var validDependencies = new List<BrickDependency>();
 
@@ -103,16 +113,15 @@ namespace NMolecules.Bricks
 
         private static Dictionary<BrickElementId, IReadOnlyList<RoleId>> BuildRoleMap(IEnumerable<BrickResolvedRoles> roleSets)
         {
-            var rolesByElement = new Dictionary<BrickElementId, IReadOnlyList<RoleId>>();
-            foreach (var roleSet in roleSets)
+            var groups = roleSets.GroupBy(roleSet => roleSet.Element.Id).ToArray();
+            var duplicateIds = groups.Where(group => group.Count() > 1)
+                .Select(group => group.Key.Value).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            if (duplicateIds.Length > 0)
             {
-                if (!rolesByElement.ContainsKey(roleSet.Element.Id))
-                {
-                    rolesByElement.Add(roleSet.Element.Id, roleSet.EffectiveRoles);
-                }
+                throw new ArgumentException($"Duplicate resolved role element ids: {string.Join(", ", duplicateIds)}. Resolve each element once.", "resolvedRoles");
             }
 
-            return rolesByElement;
+            return groups.ToDictionary(group => group.Key, group => group.Single().EffectiveRoles);
         }
 
         private static Dictionary<(BrickScope Scope, BrickElementId SourceId), HashSet<RoleId>> BuildRequiredDependencyTargetRoleIndex(

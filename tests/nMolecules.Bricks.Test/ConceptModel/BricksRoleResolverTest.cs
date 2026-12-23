@@ -137,7 +137,7 @@ namespace NMolecules.Bricks.Test
             Assert.Equal(BrickSeverity.Warning, violations[0].Severity);
             Assert.Equal(BrickViolationState.Active, violations[0].State);
             Assert.Equal("generated-business-incompatible", violations[0].RuleName);
-            Assert.Equal(new[] { RoleId.From("Generated"), RoleId.From("Business.Sales") }, violations[0].ResolvedSourceRoles);
+            Assert.Equal(new[] { RoleId.From("Business.Sales"), RoleId.From("Generated") }, violations[0].ResolvedSourceRoles);
             Assert.Contains("Generated business code must be reviewed.", violations[0].Message);
         }
 

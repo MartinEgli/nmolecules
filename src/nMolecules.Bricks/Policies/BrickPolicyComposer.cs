@@ -36,6 +36,7 @@ namespace NMolecules.Bricks
         /// <param name="catalog">The available imported policies.</param>
         /// <returns>The composed policy result including steps and issues.</returns>
         /// <exception cref="ArgumentNullException">Thrown when <paramref name="root"/> is null.</exception>
+        /// <exception cref="ArgumentException">Thrown when the catalog contains repeated policy ids, even if the policies agree. Supply one catalog policy per id.</exception>
         public static BrickPolicyCompositionResult Compose(
             BrickPolicy root,
             IEnumerable<BrickPolicy> catalog)
@@ -45,10 +46,16 @@ namespace NMolecules.Bricks
                 throw new ArgumentNullException(nameof(root));
             }
 
-            var catalogById = (catalog ?? Enumerable.Empty<BrickPolicy>())
-                .Where(candidate => candidate != null)
-                .GroupBy(candidate => candidate.Id)
-                .ToDictionary(group => group.Key, group => group.First());
+            var catalogEntries = (catalog ?? Enumerable.Empty<BrickPolicy>())
+                .Where(candidate => candidate != null).GroupBy(candidate => candidate.Id).ToArray();
+            var duplicateIds = catalogEntries.Where(group => group.Count() > 1)
+                .Select(group => group.Key.Value).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+            if (duplicateIds.Length > 0)
+            {
+                throw new ArgumentException($"Duplicate catalog policy ids: {string.Join(", ", duplicateIds)}. Supply one policy per id.", nameof(catalog));
+            }
+
+            var catalogById = catalogEntries.ToDictionary(group => group.Key, group => group.Single());
             var accumulator = new Accumulator();
 
             AppendPolicy(root, BrickPolicyImportMode.Import, catalogById, new HashSet<BrickPolicyId>(), accumulator);
